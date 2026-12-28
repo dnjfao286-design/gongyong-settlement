@@ -1,0 +1,18 @@
+{
+  "id": "./",
+  "name": "공용정산 · 3TEAM",
+  "short_name": "공용정산",
+  "description": "3TEAM 공용정산 — 관리자 3명 전용 월별 수익·쿠팡정산·대행정산·지출·지각비 정산",
+  "lang": "ko",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#0B1426",
+  "background_color": "#0B1426",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
