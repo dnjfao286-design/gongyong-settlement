@@ -350,11 +350,11 @@
 
   <script>
     var API_URL = 'https://script.google.com/macros/s/AKfycbyO463pX6SplNX5Ms-QmVRY1VgkkqobH7eRFs35dvMqyjgWWKHg9CmjDVhGJ5__PUwckA/exec';
-    var BUILD_ID = 'gongyong-settlement-v1';
-    var APP_VERSION = '1.0.0';
+    var BUILD_ID = 'gongyong-settlement-v2';
+    var APP_VERSION = '1.1.0';
 
     var state = {
-      token: '', loggedIn: false, loading: true, error: '',
+      token: '', gasToken: '', loggedIn: false, loading: true, error: '',
       user: null, today: '', now: '', months: [], month: '', monthLabel: '',
       data: null, adminStatus: null,
       tab: 'summary', ratioB: 6, cRatioB: 6,
@@ -390,25 +390,58 @@
       try { var ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); } catch (e2) {}
     }
 
-    function api(payload) {
-      return fetch(API_URL, {
+    var EDGE_URL = 'https://hmyukcqlynanbbzjtxbf.supabase.co/functions/v1/gongyong-api';
+    var EDGE_TIMEOUT_MS = 7000;
+
+    function postJson(url, payload, timeoutMs) {
+      var opts = {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify(payload),
         redirect: 'follow'
-      }).then(function (res) {
+      };
+      var timer = null;
+      if (timeoutMs && typeof AbortController !== 'undefined') {
+        var ctrl = new AbortController();
+        opts.signal = ctrl.signal;
+        timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, timeoutMs);
+      }
+      function clearTimer() { if (timer) { clearTimeout(timer); timer = null; } }
+      return fetch(url, opts).then(function (res) {
+        clearTimer();
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return res.text();
-      }).then(function (text) {
+      }, function (err) { clearTimer(); throw err; }).then(function (text) {
         try { return JSON.parse(text); }
         catch (e) { throw new Error('응답을 해석할 수 없어요'); }
       });
     }
-    function call(payload) {
+    /* 수파베이스 gongyong-api(서울 DB) 우선 — 실패(네트워크·5xx·오류)하면 기존 Apps Script 로 자동 폴백 */
+    function edgeApi(payload) {
       var body = {};
       for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k)) body[k] = payload[k];
       if (state.token && !body.token) body.token = state.token;
-      return api(body).then(function (r) {
+      return postJson(EDGE_URL, body, EDGE_TIMEOUT_MS).then(function (r) {
+        if (r && r.ok === false && (r.code === 'ERROR' || r.code === 'UNKNOWN_ACTION')) throw new Error(r.message || 'edge 오류');
+        return r;
+      });
+    }
+    function gasApi(payload) {
+      var body = {};
+      for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k)) body[k] = payload[k];
+      if (state.gasToken && (!body.token || body.token === state.token)) body.token = state.gasToken;
+      return postJson(API_URL, body, 0);
+    }
+    function api(payload, opts) {
+      opts = opts || {};
+      if (opts.gasOnly) return gasApi(payload);
+      return edgeApi(payload).catch(function (e) { return gasApi(payload); });
+    }
+    function call(payload, opts) {
+      var body = {};
+      for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k)) body[k] = payload[k];
+      if (state.token && !body.token) body.token = state.token;
+      return api(body, opts).then(function (r) {
         if (r && r.code === 'UNAUTHORIZED' && state.loggedIn) {
           resetToLogin('로그인이 만료됐어요. 다시 로그인해 주세요.');
         }
@@ -485,7 +518,7 @@
             if (r && r.code === 'ALREADY_INIT') login.step = 'login';
             renderLogin(); return;
           }
-          onLoggedIn(r.token, r.name);
+          onLoggedIn(r.token, r.name, r.gasToken !== undefined ? r.gasToken : r.token);
         }).catch(function (e) { login.busy = false; login.error = '네트워크 오류: ' + ((e && e.message) || ''); renderLogin(); });
       } else if (login.step === 'login') {
         var pwL = $('loginPw') ? $('loginPw').value : '';
@@ -499,7 +532,7 @@
             if (r && r.code === 'NEEDS_INIT') login.step = 'init';
             renderLogin(); return;
           }
-          onLoggedIn(r.token, r.name);
+          onLoggedIn(r.token, r.name, r.gasToken !== undefined ? r.gasToken : r.token);
         }).catch(function (e) { login.busy = false; login.error = '네트워크 오류: ' + ((e && e.message) || ''); renderLogin(); });
       } else {
         login.error = '이름을 먼저 눌러 주세요';
@@ -515,9 +548,10 @@
       $('loginView').hidden = true;
       $('appView').hidden = false;
     }
-    function onLoggedIn(token, name) {
-      try { localStorage.setItem('gy_token', token); localStorage.setItem('gy_name', name); } catch (e) {}
+    function onLoggedIn(token, name, gasToken) {
+      try { localStorage.setItem('gy_token', token); localStorage.setItem('gy_name', name); localStorage.setItem('gy_gastoken', gasToken || ''); } catch (e) {}
       state.token = token;
+      state.gasToken = gasToken || '';
       state.loggedIn = true;
       state.user = { name: name, isOwner: name === '정승우' };
       state.loading = true; state.error = ''; state.data = null;
@@ -527,8 +561,8 @@
       loadState('');
     }
     function resetToLogin(msg) {
-      try { localStorage.removeItem('gy_token'); localStorage.removeItem('gy_name'); } catch (e) {}
-      state.token = ''; state.loggedIn = false; state.data = null; state.user = null;
+      try { localStorage.removeItem('gy_token'); localStorage.removeItem('gy_name'); localStorage.removeItem('gy_gastoken'); } catch (e) {}
+      state.token = ''; state.gasToken = ''; state.loggedIn = false; state.data = null; state.user = null;
       state.loading = true; state.error = '';
       showLogin();
       if (msg) toast(msg, 3200);
@@ -899,7 +933,7 @@
     function downloadXlsx() {
       if (state.exporting) return;
       state.exporting = true; render();
-      call({ action: 'exportXlsx' }).then(function (r) {
+      call({ action: 'exportXlsx' }, { gasOnly: true }).then(function (r) {
         state.exporting = false;
         if (!r || !r.ok) { toast((r && r.message) || '엑셀 다운로드에 실패했어요', 3600); render(); return; }
         try {
@@ -1044,7 +1078,10 @@
       if (tk) {
         var nm = '';
         try { nm = localStorage.getItem('gy_name') || ''; } catch (e2) {}
+        var gt = null;
+        try { gt = localStorage.getItem('gy_gastoken'); } catch (e3) {}
         state.token = tk;
+        state.gasToken = (gt === null || gt === undefined) ? tk : gt; // 예전에 GAS 로 로그인해 둔 토큰이면 그 토큰이 곧 GAS 토큰
         state.loggedIn = true;
         state.user = { name: nm, isOwner: nm === '정승우' };
         state.loading = true;
